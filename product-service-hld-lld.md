@@ -17,7 +17,7 @@ Client/Postman over REST; Order Service over the internal batch-quote REST API; 
 
 - Create, retrieve, update, deactivate, and paginated-search products.
 - Enforce unique SKU and valid price/currency/status.
-- Return a batch quote for all requested active products, including product version and line totals.
+- Return a batch quote for all requested active products, including unit price, currency, and product version.
 - Do not expose inventory quantity or mutate stock.
 
 ### Non-functional requirements
@@ -207,14 +207,15 @@ Rules:
 
 Response includes `id`, `sku`, `name`, `unitPrice`, `currency`, `status`, `version`, `createdAt`, and `updatedAt`.
 
+### Update product
+
+GET returns the current version. PATCH requires that version, for example `{"version": 0, "unitPrice": 51000.00}`. Return the updated product with its new version.
+
 ### Batch quote request
 
 ```json
 {
-  "items": [
-    { "productId": "product-uuid-1", "quantity": 2 },
-    { "productId": "product-uuid-2", "quantity": 1 }
-  ]
+  "productIds": ["11111111-1111-4111-8111-111111111111"]
 }
 ```
 
@@ -222,27 +223,24 @@ Response includes `id`, `sku`, `name`, `unitPrice`, `currency`, `status`, `versi
 
 ```json
 {
-  "currency": "INR",
   "items": [
     {
-      "productId": "product-uuid-1",
+      "productId": "11111111-1111-4111-8111-111111111111",
       "sku": "LAPTOP-001",
       "name": "Lenovo Laptop",
       "unitPrice": 50000.00,
-      "productVersion": 0,
-      "quantity": 2,
-      "lineTotal": 100000.00
+      "currency": "INR",
+      "productVersion": 0
     }
-  ],
-  "totalAmount": 100000.00
+  ]
 }
 ```
 
 Rules:
 
-- Reject empty items, non-positive quantities, unknown products, inactive products, and mixed currencies in v1.
+- Require a nonempty list of distinct UUIDs. Reject the whole batch for unknown or inactive products. Return one item per requested ID.
 - Return all invalid product IDs in a documented error response where possible.
-- Calculate money using `BigDecimal` in Java.
+- Represent unit prices using `BigDecimal` in Java.
 - Apply pagination to list/search endpoints; do not return an unbounded product collection.
 - Use optimistic locking/version check for concurrent product changes.
 
@@ -256,13 +254,11 @@ Request:
 
 ```json
 {
-  "items": [
-    { "productId": "product-uuid-1", "quantity": 2 }
-  ]
+  "productIds": ["11111111-1111-4111-8111-111111111111"]
 }
 ```
 
-Response item fields: `productId`, `sku`, `name`, `unitPrice`, `productVersion`, `quantity`, `lineTotal`; response also includes `currency` and `totalAmount`.
+Each item contains productId, sku, name, unitPrice, currency and productVersion. Order supplies quantities locally and calculates totals.
 
 ## 6. Low-Level Design (LLD)
 
@@ -322,13 +318,13 @@ ProductQuoteResponse quoteProducts(ProductQuoteRequest request);
 - SKU and name are mandatory.
 - Unit price must be non-negative; consider requiring strictly positive price for normal retail items.
 - Currency must be a supported three-letter code (v1: INR only).
-- Quote quantity must be greater than zero.
+- Require distinct IDs in a nonempty batch.
 - All requested products must exist and be ACTIVE.
-- Reject mixed currency in a single order until multi-currency behaviour is designed.
+
 
 ## Concurrency
 
-Use JPA `@Version` or an explicit version predicate for updates. If the version changed, return `409 Conflict` or a documented concurrency error. The quote response is not a guaranteed price lock; Order Service snapshots the price it receives.
+Map products.version with JPA `@Version`. Require a non-negative Long version in UpdateProductRequest (400 if missing or invalid). Within a transaction compare it with the loaded version before applying mutable fields. JPA checks and increments the version at flush. Return 409 Conflict for a stale client version or an optimistic locking failure at flush or commit. Roll back and let the editor reload before resubmitting.
 
 ## Product Service acceptance criteria
 
@@ -336,15 +332,15 @@ Use JPA `@Version` or an explicit version predicate for updates. If the version 
 - Duplicate SKU returns a controlled conflict response.
 - Can retrieve by UUID and list with pagination.
 - Can deactivate a product; inactive products are rejected by quote.
-- Batch quote returns accurate BigDecimal totals and product versions.
-- Invalid quantity/product is rejected with useful error details.
+- Batch quote returns current unit prices and product versions.
+- Invalid product ID is rejected with useful error details.
 - Flyway creates schema from an empty database.
 - Unit and PostgreSQL integration tests pass.
 
 ## 7. Service-specific implementation rules
 
 ### Product quote consistency
-The quote is a point-in-time read, not a price reservation. Order Service snapshots the returned name, SKU, product version, unit price, currency, and quantity into `order_items`. If a price changes immediately after quote, the order still uses the returned snapshot. Version/ETag checks can be added to administrative updates; no distributed lock is required.
+The quote is a point-in-time read, not a price reservation. Order Service snapshots the returned name, SKU, product version, unit price, and its own requested quantity into `order_items`, with currency on `orders`. If a price changes immediately after quote, the order still uses the returned snapshot.
 
 ### Optional Redis phase
 After correctness is tested, add cache-aside for product reads/quotes with a short TTL and explicit invalidation after product updates/deactivation. Redis must never be the source of truth; PostgreSQL remains authoritative.
@@ -412,7 +408,7 @@ The quote call occurs before order persistence in v1. This avoids creating an or
 
 ### Required test scenarios
 
-Create product; duplicate SKU; retrieve missing product; paginate/filter; update with matching/stale version; deactivate then quote; batch quote several products; reject inactive/unknown product and invalid quantity; verify BigDecimal arithmetic and currency consistency.
+Create product; duplicate SKU; retrieve missing product; paginate/filter; update with matching, missing and stale versions; race two edits against one version and expect one success and one 409; deactivate then quote; batch quote several products; reject inactive/unknown product and duplicate IDs; verify exact ID coverage and unit price precision.
 
 ### Definition of done
 

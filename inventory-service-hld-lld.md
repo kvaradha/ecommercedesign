@@ -7,6 +7,8 @@
 
 ## 1. Purpose and ownership
 
+Order supplies requested quantities and calculates checkout totals from Product unit prices. Inventory checks available stock and records reserved quantities.
+
 Owns stock balances, reservation headers/items, reservation lifecycle, controlled stock adjustments, and append-only stock movement history. It stores product IDs as external references and has no dependency on Product DB.
 
 ### Dependencies and interactions

@@ -520,12 +520,12 @@ com.learning.order
 ## Create-order algorithm
 
 1. Validate `Idempotency-Key`, customer ID, email format, non-empty items, and positive quantities.
-2. Consolidate duplicate product IDs and calculate a stable request hash from normalized input (excluding volatile timestamps/headers).
+2. Validate each quantity as a positive integer. Consolidate duplicate product IDs with overflow checks and calculate a stable request hash from normalized input (excluding volatile timestamps/headers).
 3. Look up `(customer_id, idempotency_key)`:
    - Existing same hash: return existing order.
    - Existing different hash: return `409 Conflict`.
-4. Call Product Service batch quote with explicit connection/read timeout and bounded retry for safe transient errors.
-5. Verify quote contains exactly the requested products and one currency.
+4. Send only distinct product IDs in `productIds` to the Product batch quote endpoint with explicit connection/read timeout and bounded retry for safe transient errors.
+5. Match by ID and require each requested ID exactly once, no extras and one currency. Using BigDecimal, multiply each unit price by the consolidated requested quantity and sum line totals. Store currency on the order and send the same quantities to Inventory for reservation.
 6. Recalculate totals with Java `BigDecimal` and verify response consistency; do not trust client-supplied prices (the client does not send prices).
 7. In one local DB transaction insert order `PENDING`, order-item snapshots, Saga `RESERVING_INVENTORY`, initial Saga history, and Outbox `InventoryReservationRequested`.
 8. Commit, then return `202 Accepted` with the order ID.
