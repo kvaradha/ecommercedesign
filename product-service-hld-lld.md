@@ -25,7 +25,7 @@ Client/Postman over REST; Order Service over the internal batch-quote REST API; 
 - Data isolation: only this service accesses its database.
 - Reliability: persist state before acknowledging asynchronous messages.
 - Idempotency: duplicate requests/commands/events must not repeat business effects.
-- Observability: structured logs include `correlationId`, `eventId`, resource ID, and operation name.
+- Observability: structured logs include `correlationId` and operation name, plus `orderId`, `eventId` and resource ID when available.
 - Resilience: bounded timeouts/retries; no unbounded waits or infinite poison-message retries.
 - Operability: Actuator health/readiness/liveness and Flyway migrations.
 
@@ -79,6 +79,14 @@ flowchart LR
 - Use Flyway for schema migrations. Do not use Hibernate `ddl-auto=update` as the schema-management strategy.
 - Configure bounded connection/read timeouts, retry only transient failures, and use bounded exponential backoff with jitter.
 
+### Correlation ID propagation
+
+- At HTTP entry, reuse a valid UUID from `X-Correlation-Id` or generate one if absent or malformed. Echo it in every response header and in the error body as `correlationId`. Forward it on downstream calls and retries, including the Product batch quote.
+- Order copies the checkout ID into the first reservation command. Consumers preserve the incoming `correlationId` on all resulting events, including failures and compensation. Keep `orderId` as the checkout Kafka key. Each new message gets its own `eventId` and references its triggering message via `causationId` when applicable.
+- Persist the complete envelope in the outbox. Publishers and retries reuse the stored IDs. Order saves the checkout correlation ID in initial Saga history for recovery. A later status request has its own HTTP context.
+- Set `correlationId` in the logging MDC at HTTP entry, Kafka consumption and outbox dispatch. Propagate context across worker threads and restore previous context in a finally block, including on errors.
+- Verify a checkout with distinct correlation and order IDs across Product, Order, Inventory, Payment and Notification logs. Test generated IDs, retries, compensation and consecutive requests on a reused thread for context leakage.
+
 ### Standard error response
 
 ```json
@@ -100,7 +108,7 @@ flowchart LR
   "eventType": "SomeEvent",
   "eventVersion": 1,
   "occurredAt": "2026-12-23T14:00:01Z",
-  "correlationId": "order-uuid",
+  "correlationId": "correlation-uuid",
   "causationId": "previous-event-or-command-uuid",
   "aggregateType": "Order",
   "aggregateId": "order-uuid",
